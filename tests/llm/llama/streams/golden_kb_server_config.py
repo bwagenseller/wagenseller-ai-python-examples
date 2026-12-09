@@ -59,10 +59,12 @@ def variants(base):
     missing = copy.deepcopy(base); del missing["top_k"]
     wrong_type = copy.deepcopy(base); wrong_type["port"] = "65450"
     bad_tokens = copy.deepcopy(base); bad_tokens["reasoning_budget_tokens"] = -5
+    bad_effort = copy.deepcopy(base); bad_effort["reasoning_effort"] = "huge"     # CS-30: refused, never loaded
     full = copy.deepcopy(base); full.update({"gpu": 1, "split_gpus": True, "flash_attn": True, "kv_cache_type": "q8_0",
-                                            "debug": True, "model_type": "gemma4", "reasoning_budget_tokens": 1024})
+                                            "debug": True, "model_type": "gemma4", "reasoning_budget_tokens": 1024,
+                                            "reasoning_effort": "Low"})       # CS-30: normalised to 'low'
     return [("example", base), ("minimal", minimal), ("full", full), ("missing_required", missing),
-            ("wrong_type", wrong_type), ("bad_tokens", bad_tokens)]
+            ("wrong_type", wrong_type), ("bad_tokens", bad_tokens), ("bad_effort", bad_effort)]
 
 
 def main():

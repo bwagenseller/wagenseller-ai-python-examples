@@ -40,6 +40,14 @@ import shutil
 import sys
 import tempfile
 
+# Pin this harness to the CPU BEFORE llama_cpp is imported (CS-30). Every model here is configured with 0 GPU layers,
+# but a CUDA build of llama.cpp still offloads large batched matrix work (the embedding passes) to any GPU it can see,
+# and the GPU rounds differently from the CPU. The seeded history is ~30 near-identical rounds whose similarity
+# scores differ only in the 6th-7th decimal place, so that rounding alone reorders which rounds are retrieved - the
+# capture then depended on whether a GPU happened to be visible (and free) rather than on the code. Forced, not
+# setdefault: a caller's CUDA_VISIBLE_DEVICES=0 must not make the baseline machine-dependent again.
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
 # testlib finds the library under test and this machine's paths (tests/README.md).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 from testlib import settings  # noqa: E402

@@ -199,7 +199,11 @@ class RolePlay:
         # determine if the user wants to do anything special
         vector_test, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.VECTOR_TEST_PREFIX)
         think_used, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.THINK_PREFIX)
-        reason_used, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.REASON_PREFIX)
+        # '!reason' or '!reason:<effort>' ('!reason:low'); without an effort the config's 'reasoning_effort' applies.
+        reason_used, reason_effort, reason_bad_effort, user_input = LlamaUtils.report_and_remove_reason_keyword(user_input, self.REASON_PREFIX)
+        if reason_bad_effort is not None:
+            print(f"{ColoredText.YELLOW_TEXT}Unknown reasoning effort [{reason_bad_effort}] - using the configured default ({self.argsDict.get('reasoning_effort', LlamaUtils.REASONING_EFFORT)}). Known levels: {', '.join(ChatTemplate.EFFORT_LEVELS)}.{ColoredText.END_TEXT}")
+        reason_effort = reason_effort or self.argsDict.get('reasoning_effort', LlamaUtils.REASONING_EFFORT)
         crystal_ball, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.CRYSTAL_BALL_PREFIX)
         chat_history_review, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.SEE_PAST_PREFIX)
         date_given, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.DATETIME_PREFIX)
@@ -346,9 +350,10 @@ class RolePlay:
                 generation_stop, answer_stop = ChatTemplate.split_stops(self.llm_generator, local_stop)
 
                 # Reveal the model's reasoning for this turn only, if asked for.
-                ChatTemplate.set_thinking(self.llm_generator, reason_used)
+                ChatTemplate.set_thinking(self.llm_generator, reason_used, reason_effort if reason_used else None)
                 if reason_used and self.thinking_supported:
-                    print(f"{ColoredText.BLUE_TEXT}Reasoning is enabled for this turn; the deliberation below is shown but will not be saved.{ColoredText.END_TEXT}")
+                    effort_note = f" at {reason_effort} effort" if ChatTemplate.supports_effort(self.llm_generator) else ""
+                    print(f"{ColoredText.BLUE_TEXT}Reasoning is enabled for this turn{effort_note}; the deliberation below is shown but will not be saved.{ColoredText.END_TEXT}")
 
 
                 if self.argsDict['debug']: print(f"{ColoredText.BLUE_TEXT}Sending to the LLM generator... used_tokens: {used_tokens} generating_max_context_tokens: {self.argsDict['generating_max_context_tokens']} used_max_response_tokens: {used_max_response_tokens} generating_gpu_layers: {self.argsDict['generating_gpu_layers']} {ColoredText.END_TEXT}")
@@ -589,6 +594,7 @@ class RolePlay:
         print(f"{ColoredText.BLUE_TEXT}* Type '{RolePlay.CRYSTAL_BALL_PREFIX}' followed by your prompt to see what the LLM would say to a zany question or comment; the request nor response are saved in the chat history, so after the LLM initially responds, it will be like you never asked the question. Careful, though, it does consume a Morty!{ColoredText.END_TEXT}")
         print(f"{ColoredText.BLUE_TEXT}* Type '{RolePlay.THINK_PREFIX}' followed by your prompt to get the LLM to really dig deep in its memory; what this really means is the 'long term' chat history of the vector database will have ample amount of room to try to find the answer from previous conversations. This is useful if you are asking for information that is well outside of the context history window. Note that if the entire chat history fits within the context, the database will not be used (as there is no need, its all there).{ColoredText.END_TEXT}")
         print(f"{ColoredText.BLUE_TEXT}* Type '{RolePlay.REASON_PREFIX}' followed by your prompt to let the model reason out loud for that one turn. Reasoning is normally suppressed, as it costs both time and context to generate text you never see; this shows it to you. The deliberation is printed but is never saved to the chat history or the vector database. The turn gets extra token room for the deliberation on top of the normal response budget, so there is no need to add a length prefix - and better not to, since those ask the model to fill the whole budget and it will spend it planning.{ColoredText.END_TEXT}")
+        print(f"{ColoredText.BLUE_TEXT}  Add an effort to set how hard it thinks: '{RolePlay.REASON_PREFIX}:low', '{RolePlay.REASON_PREFIX}:medium' or '{RolePlay.REASON_PREFIX}:high'. Plain '{RolePlay.REASON_PREFIX}' uses the system config's 'reasoning_effort' (high unless set). Only models with an effort setting (Qwen 3.8, Muse Glimmer) are affected; others ignore it.{ColoredText.END_TEXT}")
         print(f"{ColoredText.BLUE_TEXT}* Type '{RolePlay.DATETIME_PREFIX}' to print the current datetime in a line (something like 'For reference, the datetime is YYYY-MM-DD HH:II:SS); useful for tracking dates.{ColoredText.END_TEXT}")
         print(f"{ColoredText.BLUE_TEXT}* Type '{RolePlay.VECTOR_TEST_PREFIX}' followed by your prompt tests the vector database; it will show you everything that would have been selected from the vector database. This does not contact the LLM.{ColoredText.END_TEXT}")
         print(f"{ColoredText.BLUE_TEXT}* Type '{RolePlay.IGNORE_ME_PREFIX}' followed by your prompt alters the items found matching in the vector database by ignoring the user input / p[rompt / request via replacing it with a generic 'Update me.'; useful if you want to save on tokens while having the assistant use its previous responses (good for having it remember parts of a roleplay world it created).{ColoredText.END_TEXT}")

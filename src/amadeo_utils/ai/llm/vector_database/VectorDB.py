@@ -3,7 +3,7 @@ import pandas as pd
 import os
 import json
 import io
-from typing import List, Tuple
+from typing import Hashable, List, Tuple
 from threading import Lock
 from pathlib import Path
 from amadeo_utils.colored_text import ColoredText
@@ -262,6 +262,7 @@ class VectorDB:
 
     Returns:
         List[Tuple[str, str, int, str, int, float]]: A list of tuples, where each tuple contains (column_header, user_request, user_token_count, assistant_response, assistant_token_count, similarity_score) for the top 'k' documents. The list is sorted by similarity score in descending order.
+                                 Each stored round appears at most once (at its best score), so the list holds at most 3*k entries.
                                  Returns an empty list if the database is empty.
     """
     def search(self, query: str, ignore_user: bool, ignore_assistant: bool, k: int = 5) -> List[Tuple[str, int, str, int, float]]:
@@ -292,15 +293,30 @@ class VectorDB:
         * The embedding that represents the text of the AI assistant response. Its often the case where a better match is found with an isolated user request; this is especially true if the AI assistant is 
             building a world / story and you are just living in it. This option is best if you want the AI to focus more on the world it builds / the information it provides and less on what you say.
             
-        Right now, it just uses all 3, taking the top k of each, and then orders those results from highest to lowest and sends them to you. you are welcome to alter how this works.
-        """
-        results = []
-        results.extend(self._get_search_results('embedding', query_embedding, ignore_user, ignore_assistant, k))
-        results.extend(self._get_search_results('user_embedding', query_embedding, ignore_user, ignore_assistant, k))
-        results.extend(self._get_search_results('assistant_embedding', query_embedding, ignore_user, ignore_assistant, k))
+        Right now, it uses all 3, taking the top k of each, then orders those results from highest to lowest score.
 
-        # re-sort the list by the 6th column (score)
-        results.sort(key=lambda x: x[5], reverse=True)
+        The three searches often find the SAME stored round (a round that matches on its combined text usually matches
+        on its user or assistant text too). Each round is returned only once, at its best score across the three
+        columns: a duplicate would paste the same round into the prompt two or three times, spending the vector-database
+        token budget on repeats and crowding out other relevant rounds (CS-30).
+        """
+        candidates = []  # (DataFrame row label, result tuple) pairs from all three columns
+        candidates.extend(self._get_search_results('embedding', query_embedding, ignore_user, ignore_assistant, k))
+        candidates.extend(self._get_search_results('user_embedding', query_embedding, ignore_user, ignore_assistant, k))
+        candidates.extend(self._get_search_results('assistant_embedding', query_embedding, ignore_user, ignore_assistant, k))
+
+        # Sort by score (the 6th field of the result tuple), best first. The sort is stable, so on an exact tie the
+        # column order above decides which copy is kept.
+        candidates.sort(key=lambda pair: pair[1][5], reverse=True)
+
+        # Keep the first (best-scoring) hit for each stored round and drop its later repeats.
+        results = []
+        seen_rows = set()
+        for row_label, result in candidates:
+            if row_label in seen_rows:
+                continue
+            seen_rows.add(row_label)
+            results.append(result)
 
         return results
 
@@ -317,8 +333,10 @@ class VectorDB:
         k (in): The number of top similar documents to retrieve. 
 
     Returns:
-        List[Tuple[str, str, int, str, int, float]]: A list of tuples, where each tuple contains (column_header, user_request, user_token_count, assistant_response, assistant_token_count, similarity_score) for the top 'k' documents. The list is sorted by similarity score in descending order.
-                                 Returns an empty list if the database is empty.
+        List[Tuple[Hashable, Tuple[str, str, int, str, int, float]]]: A list of (row_label, result) pairs, where row_label is the DataFrame
+                                 index label of the stored round (search() uses it to drop the same round found through another column) and
+                                 result is (column_header, user_request, user_token_count, assistant_response, assistant_token_count, similarity_score)
+                                 for the top 'k' documents. The list is sorted by similarity score in descending order.
     """
     def _get_search_results(self, column_header, query_embedding, ignore_user: bool, ignore_assistant: bool, top_k):
         # Apply the cosine similarity function to each embedding in the DataFrame
@@ -354,7 +372,7 @@ class VectorDB:
                 assistant_token_count = self.df.loc[idx, 'assistant_token_count'] # .loc is used for label-based indexing
 
 
-            results.append((column_header, user_request, user_token_count, assistant_response, assistant_token_count, score))
+            results.append((idx, (column_header, user_request, user_token_count, assistant_response, assistant_token_count, score)))
 
         return results
 

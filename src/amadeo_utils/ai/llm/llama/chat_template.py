@@ -30,16 +30,34 @@ variables are read at render time from a mutable attribute rather than frozen at
 a single installed handler can be toggled between reasoning and non-reasoning mode per turn.
 
 Each model family spells the control differently, so the mapping lives in _SCHEMES:
-  - Qwen 3.x   ('qwen35moe')    'enable_thinking' (bool). When false the template emits a
-                                pre-closed '<think>\n\n</think>\n\n'; when true it emits a bare
+  - Qwen 3.x   ('qwen35moe',    'enable_thinking' (bool). When false the template emits a
+               'qwen35')        pre-closed '<think>\n\n</think>\n\n'; when true it emits a bare
                                 opening '<think>\n' INTO THE PROMPT, so the model's own output
-                                begins inside the block and contains no opening tag.
+                                begins inside the block and contains no opening tag. Qwen 3.6
+                                (35B-A3B, a mixture of experts) reports 'qwen35moe'; Qwen 3.8 (27B,
+                                dense) reports 'qwen35' with a template that is otherwise compatible.
+                                The two must stay mapped together: an architecture missing from
+                                _SCHEMES gets no reasoning control at all, and since an undefined
+                                'enable_thinking' means ON to these templates, the model then reasons
+                                on every turn and its deliberation is shown as the reply (CS-30).
   - Gemma 4    ('gemma4')       'enable_thinking' (bool), with reasoning delimited by the
                                 '<|channel>' / '<channel|>' pair.
   - Muse Glimmer ('muse-glimmer') 'reasoning_strength' (str), defaulting to 'high'. There is no
                                 hard off switch - the template renders the value as a plain
                                 instruction line in the system block - so 'low' is as quiet as
                                 it gets. Reasoning arrives on a Harmony-style 'to=self' channel.
+
+Reasoning effort
+----------------
+Some templates also take a reasoning EFFORT, which matters only once reasoning is on (a '!reason'
+turn). This module speaks three portable levels - EFFORT_LEVELS, 'low' / 'medium' / 'high' - and
+each scheme's 'effort' entry translates them into its own variable:
+  - Qwen 3.8   'reasoning_effort': 'low' / 'medium' / 'xhigh' (its own default is 'xhigh', and it
+               rejects any other value, so 'high' must be translated, not passed through).
+  - Muse Glimmer 'reasoning_strength': free text, rendered as 'Reasoning strength: <value>.'
+Qwen 3.6 has the same scheme entry as 3.8 but no such variable in its template, so whether a model
+supports effort is decided by its scheme AND by the variable actually appearing in its template
+(supports_effort()). On every other model an effort is accepted and ignored. See set_thinking().
 
 Import ordering
 ---------------
@@ -82,20 +100,38 @@ TOOL_SCHEME_GEMMA = "gemma"        # <|tool_call>call:NAME{key:<|"|>str<|"|>,n:1
 # only ones that end the whole turn. Harmony's '<|eom|>' closes the 'to=self' message and
 # '<|start|>' opens the answer that follows it - stopping on either would truncate the reply to
 # nothing but its own deliberation.
+# The Qwen 3.6 / 3.8 entry, shared because the two releases report different architecture names
+# for what is, as far as this module is concerned, the same template: 'qwen35moe' for Qwen 3.6
+# (35B-A3B, mixture of experts) and 'qwen35' for Qwen 3.8 (27B, dense). Both open '<think>' in the
+# prompt, honour 'enable_thinking', end turns on '<|im_end|>', and spell tool calls as
+# '<tool_call><function=...>' XML. Keeping one dict means a fix to either can't miss the other.
+# 'effort' maps the portable EFFORT_LEVELS onto this template's own variable. Qwen 3.8's template
+# reads 'reasoning_effort' and only accepts 'xhigh' / 'medium' / 'low'; Qwen 3.6's has no such
+# variable, which supports_effort() detects from the template text rather than from the name.
+_QWEN36_SCHEME: Dict[str, Any] = {
+    "scheme": SCHEME_QWEN,
+    "think_on": {"enable_thinking": True},
+    "think_off": {"enable_thinking": False},
+    "stops": ["<|im_end|>", "<|endoftext|>"],
+    "tools": TOOL_SCHEME_QWEN_XML,
+    "effort": {"param": "reasoning_effort", "values": {"low": "low", "medium": "medium", "high": "xhigh"}},
+}
+
+# Qwen 3 (the original release): 'qwen3moe' for the mixture-of-experts models, 'qwen3' for the
+# dense ones (e.g. Qwen3-32B). Same '<think>' handling and 'enable_thinking' switch as Qwen 3.6, but
+# its tool calls are Hermes-style JSON, which has no parser here yet - hence no 'tools' entry.
+_QWEN3_SCHEME: Dict[str, Any] = {
+    "scheme": SCHEME_QWEN,
+    "think_on": {"enable_thinking": True},
+    "think_off": {"enable_thinking": False},
+    "stops": ["<|im_end|>", "<|endoftext|>"],
+}
+
 _SCHEMES: Dict[str, Dict[str, Any]] = {
-    "qwen35moe": {
-        "scheme": SCHEME_QWEN,
-        "think_on": {"enable_thinking": True},
-        "think_off": {"enable_thinking": False},
-        "stops": ["<|im_end|>", "<|endoftext|>"],
-        "tools": TOOL_SCHEME_QWEN_XML,
-    },
-    "qwen3moe": {
-        "scheme": SCHEME_QWEN,
-        "think_on": {"enable_thinking": True},
-        "think_off": {"enable_thinking": False},
-        "stops": ["<|im_end|>", "<|endoftext|>"],
-    },
+    "qwen35moe": _QWEN36_SCHEME,    # Qwen 3.6
+    "qwen35": _QWEN36_SCHEME,       # Qwen 3.8 (CS-30)
+    "qwen3moe": _QWEN3_SCHEME,      # Qwen 3, mixture of experts
+    "qwen3": _QWEN3_SCHEME,         # Qwen 3, dense (CS-30)
     "gemma4": {
         "scheme": SCHEME_GEMMA_CHANNEL,
         "think_on": {"enable_thinking": True},
@@ -109,6 +145,8 @@ _SCHEMES: Dict[str, Dict[str, Any]] = {
         "think_off": {"reasoning_strength": "low"},
         "stops": ["<|eot|>", "<|return|>"],
         "tools": TOOL_SCHEME_ATEM,
+        # Free text in the template; 'low' is also what 'think_off' uses, as this model has no real off switch.
+        "effort": {"param": "reasoning_strength", "values": {"low": "low", "medium": "medium", "high": "high"}},
     },
 }
 
@@ -158,7 +196,7 @@ def model_architecture(llm) -> str:
     """
     Reads the architecture name the GGUF declares for itself.
 
-    This is the same value as 'general.architecture' from the gguf reader - 'qwen35moe',
+    This is the same value as 'general.architecture' from the gguf reader - 'qwen35moe', 'qwen35',
     'gemma4', 'muse-glimmer' and so on. It is far more reliable than matching substrings
     against the model's filename, which breaks the moment a file is renamed or a new
     version number lands ('gemma-4' does not contain 'gemma-3').
@@ -201,6 +239,89 @@ def stop_tokens(llm) -> List[str]:
         list[str]: Stop strings; empty if the architecture is unknown.
     """
     return list(scheme_for(llm)["stops"])
+
+
+# --------------------------------------------------------------------------------------------------
+# Reasoning effort
+# --------------------------------------------------------------------------------------------------
+
+# The portable effort levels, lowest first. Each scheme's 'effort' entry translates them.
+EFFORT_LEVELS: Tuple[str, ...] = ("low", "medium", "high")
+
+# The level used when a config does not say. 'high' is every supporting template's own default
+# (Qwen 3.8's 'xhigh', Muse Glimmer's 'high'), so leaving it unset renders exactly as before.
+DEFAULT_EFFORT = "high"
+
+# Other spellings accepted for a level, so that a config or a '!reason:...' prefix can use the
+# model's own word for it ('xhigh') or the plain-English one ('extra-high').
+_EFFORT_ALIASES = {"xhigh": "high", "extra-high": "high", "extrahigh": "high", "extra_high": "high",
+                   "med": "medium"}
+
+
+def normalize_effort(value) -> str:
+    """
+    Validates a reasoning effort and returns its canonical name, one of EFFORT_LEVELS.
+
+    Args:
+        value: The effort as written in a config or a command - case-insensitive, and the aliases
+               in _EFFORT_ALIASES ('xhigh', 'extra-high', 'med') are accepted.
+
+    Returns:
+        str: 'low', 'medium' or 'high'.
+
+    Raises:
+        ValueError: If 'value' is not a string naming a known level.
+    """
+    if isinstance(value, str):
+        name = value.strip().lower()
+        name = _EFFORT_ALIASES.get(name, name)
+        if name in EFFORT_LEVELS:
+            return name
+    raise ValueError(f"reasoning effort must be one of {', '.join(EFFORT_LEVELS)} (or 'xhigh'), not {value!r}.")
+
+
+def supports_effort(llm) -> bool:
+    """
+    Reports whether this model's reasoning effort can be set.
+
+    Needs both a scheme that knows the model's effort variable and a template that actually reads
+    it. The second test is what tells Qwen 3.8 (whose template has 'reasoning_effort') apart from
+    Qwen 3.6 (whose template does not), since they share a scheme.
+
+    Args:
+        llm: A loaded llama_cpp.Llama instance.
+
+    Returns:
+        bool: True if set_thinking()'s 'effort' argument will change what this model is told.
+    """
+    effort = scheme_for(llm).get("effort")
+    if not effort:
+        return False
+    template = (getattr(llm, "metadata", None) or {}).get("tokenizer.chat_template") or ""
+    return effort["param"] in template
+
+
+def effort_kwargs(llm, effort: Optional[str]) -> Dict[str, Any]:
+    """
+    The template variables that set a reasoning effort for this model.
+
+    Args:
+        llm: A loaded llama_cpp.Llama instance.
+        effort (str, optional): A level accepted by normalize_effort(); None for the template's own default.
+
+    Returns:
+        dict: e.g. {'reasoning_effort': 'xhigh'}; empty if 'effort' is None or the model does not support effort.
+
+    Raises:
+        ValueError: If 'effort' is not a known level.
+    """
+    if effort is None:
+        return {}
+    level = normalize_effort(effort)
+    if not supports_effort(llm):
+        return {}
+    spec = scheme_for(llm)["effort"]
+    return {spec["param"]: spec["values"][level]}
 
 
 # --------------------------------------------------------------------------------------------------
@@ -828,7 +949,12 @@ class ChatTemplateFormatter:
 
     Attributes:
         template_kwargs (dict): Extra variables passed to the jinja render on every call.
+        thinking (bool | None): Whether reasoning is on, as last set by set_thinking() or
+                                install_chat_handler(); None until one of them has run.
     """
+
+    # Class-level default, so a formatter built directly (e.g. for token counting) has the attribute.
+    thinking: Optional[bool] = None
 
     def __init__(self, llm, add_generation_prompt: bool = True,
                  template_kwargs: Optional[Dict[str, Any]] = None):
@@ -959,30 +1085,46 @@ def install_chat_handler(llm, thinking: bool = False):
     formatter = ChatTemplateFormatter(llm, add_generation_prompt=True)
     scheme = scheme_for(llm)
     formatter.template_kwargs = dict(scheme["think_on"] if thinking else scheme["think_off"])
+    formatter.thinking = bool(thinking)
 
     setattr(llm, _HANDLER_FORMATTER_ATTR, formatter)
     llm.chat_handler = formatter.to_chat_handler()
     return formatter
 
 
-def set_thinking(llm, thinking: bool) -> bool:
+def set_thinking(llm, thinking: bool, effort: Optional[str] = None) -> bool:
     """
-    Turns reasoning on or off for subsequent generations.
+    Turns reasoning on or off for subsequent generations, optionally at a given effort.
+
+    The effort only applies when reasoning is on: with it off the model does not deliberate, and
+    Qwen 3.8's template ignores 'reasoning_effort' entirely. On a model without an effort variable
+    (see supports_effort()) the effort is validated and then ignored.
 
     Args:
         llm: A loaded llama_cpp.Llama instance that has been through install_chat_handler().
         thinking (bool): True to let the model deliberate, False to suppress it.
+        effort (str, optional): One of EFFORT_LEVELS (or an alias normalize_effort() accepts);
+            None leaves the template's own default, which for every supporting model is 'high'.
 
     Returns:
         bool: True if the setting was applied, False if no handler was installed (in which case
               the model's reasoning behaviour is whatever its template defaults to).
+
+    Raises:
+        ValueError: If 'effort' is not a known level.
     """
+    extra = effort_kwargs(llm, effort) if thinking else {}   # validates 'effort' even when unused below
     formatter = getattr(llm, _HANDLER_FORMATTER_ATTR, None)
     if formatter is None:
         return False
 
     scheme = scheme_for(llm)
-    formatter.template_kwargs = dict(scheme["think_on"] if thinking else scheme["think_off"])
+    kwargs = dict(scheme["think_on"] if thinking else scheme["think_off"])
+    kwargs.update(extra)
+    formatter.template_kwargs = kwargs
+    # Recorded separately because the kwargs alone cannot always say: Muse Glimmer at 'low' effort
+    # renders exactly as it does with reasoning off.
+    formatter.thinking = bool(thinking)
     return True
 
 
@@ -1014,7 +1156,15 @@ def thinking_enabled(llm) -> bool:
     """
     formatter = getattr(llm, _HANDLER_FORMATTER_ATTR, None)
     think_on = scheme_for(llm)["think_on"]
-    return bool(think_on) and formatter is not None and formatter.template_kwargs == think_on
+    if not think_on or formatter is None:
+        return False
+    # set_thinking() and install_chat_handler() record the flag; an effort setting means the kwargs
+    # no longer equal 'think_on' exactly, so comparing them is only the fallback for a formatter
+    # configured by hand.
+    flag = getattr(formatter, "thinking", None)
+    if flag is not None:
+        return bool(flag)
+    return all(formatter.template_kwargs.get(k) == v for k, v in think_on.items())
 
 
 def split_stops(llm, stops: List[str]):

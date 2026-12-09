@@ -9,6 +9,7 @@ from amadeo_utils.misc_utils.process_protection import protect_process_memory
 # import time so that '--gpu N' means the Nth card as 'nvidia-smi -L' lists it. Reorder these lines and the GPU
 # selection silently reverts to CUDA's own 'fastest first' ordering.
 from amadeo_utils.ai.llm.llama.llama_utils import LlamaUtils
+from amadeo_utils.ai.llm.llama import chat_template as ChatTemplate
 from amadeo_utils.ai.llm.llama.StreamBase import StreamBase
 
 from typing import Dict, Any, Optional
@@ -255,6 +256,7 @@ class RolePlayStream(StreamBase):
                 # A spoken session never reveals reasoning - there is nothing sensible to do with
                 # deliberation in a voice pipeline except wait longer to hear the answer.
                 reason_used = False
+                reason_effort = None
 
                 ignore_user_in_vector_db = False
                 ignore_assistant_in_vector_db = False
@@ -267,7 +269,10 @@ class RolePlayStream(StreamBase):
                 # if there is a text response
                 vector_test, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.VECTOR_TEST_PREFIX)
                 think_used, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.THINK_PREFIX)
-                reason_used, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.REASON_PREFIX)
+                # '!reason' or '!reason:<effort>' ('!reason:low'); without an effort the config's 'reasoning_effort' applies.
+                reason_used, reason_effort, reason_bad_effort, user_input = LlamaUtils.report_and_remove_reason_keyword(user_input, self.REASON_PREFIX)
+                if reason_bad_effort is not None:
+                    logger.warning(f"{ColoredText.YELLOW_TEXT}session_id {mySessionDict['session_id']}: unknown reasoning effort [{reason_bad_effort}] in '{self.REASON_PREFIX}:{reason_bad_effort}' - using the configured default. Known levels: {', '.join(ChatTemplate.EFFORT_LEVELS)}.{ColoredText.END_TEXT}")
                 crystal_ball, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.CRYSTAL_BALL_PREFIX)
                 chat_history_review, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.SEE_PAST_PREFIX)
                 date_given, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.DATETIME_PREFIX)
@@ -435,7 +440,7 @@ class RolePlayStream(StreamBase):
                     # family specific. See StreamBase.generate_once.
                     full_response_content = self.generate_once(
                         messages_for_llm, local_stop, used_max_response_tokens,
-                        reason_used, mySessionDict['session_id'], used_tokens)
+                        reason_used, mySessionDict['session_id'], used_tokens, reasoning_effort=reason_effort)
 
                     # if there was a response AND we didnt look into the crystal ball (i.e. we want to save this interaction), continue
                     if full_response_content.strip() and not crystal_ball:
@@ -709,6 +714,7 @@ class RolePlayStream(StreamBase):
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{RolePlayStream.STRIKE_PREFIX}' to remove the last chat request/response from the chat history and vector database.{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{RolePlayStream.CRYSTAL_BALL_PREFIX}' followed by your prompt to see what the LLM would say to a zany question or comment; the request nor response are saved in the chat history, so after the LLM initially responds, it will be like you never asked the question. Careful, though, it does consume a Morty!{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{RolePlayStream.REASON_PREFIX}' followed by your prompt to let the model reason out loud for that one turn. Reasoning is normally suppressed, as it costs both time and context to generate text you never see. The deliberation is never saved to the chat history or the vector database. The turn gets extra token room for the deliberation on top of the normal response budget, so there is no need to add a length prefix - and better not to, since those ask the model to fill the whole budget and it will spend it planning.{ColoredText.END_TEXT}\n"
+        retVal += f"{ColoredText.BLUE_TEXT}  Add an effort to set how hard it thinks: '{RolePlayStream.REASON_PREFIX}:low', '{RolePlayStream.REASON_PREFIX}:medium' or '{RolePlayStream.REASON_PREFIX}:high'. Plain '{RolePlayStream.REASON_PREFIX}' uses the system config's 'reasoning_effort' (high unless set). Only models with an effort setting (Qwen 3.8, Muse Glimmer) are affected; others ignore it.{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{RolePlayStream.THINK_PREFIX}' followed by your prompt to get the LLM to really dig deep in its memory; what this really means is the 'long term' chat history of the vector database will have ample amount of room to try to find the answer from previous conversations. This is useful if you are asking for information that is well outside of the context history window. Note that if the entire chat history fits within the context, the database will not be used (as there is no need, its all there).{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{RolePlayStream.DATETIME_PREFIX}' to print the current datetime in a line (something like 'For reference, the datetime is YYYY-MM-DD HH:II:SS); useful for tracking dates.{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{RolePlayStream.VECTOR_TEST_PREFIX}' followed by your prompt tests the vector database; it will show you everything that would have been selected from the vector database. This does not contact the LLM.{ColoredText.END_TEXT}\n"

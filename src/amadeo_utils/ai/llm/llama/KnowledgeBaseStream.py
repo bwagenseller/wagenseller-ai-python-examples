@@ -9,6 +9,7 @@ import numpy as np
 # import time so that '--gpu N' means the Nth card as 'nvidia-smi -L' lists it. Reorder these lines and the GPU
 # selection silently reverts to CUDA's own 'fastest first' ordering.
 from amadeo_utils.ai.llm.llama.llama_utils import LlamaUtils
+from amadeo_utils.ai.llm.llama import chat_template as ChatTemplate
 from amadeo_utils.ai.llm.llama.StreamBase import StreamBase
 
 from typing import Dict, Any, Optional, List, Callable
@@ -192,6 +193,7 @@ class KnowledgeBaseStream(StreamBase):
                 # A spoken session never reasons - the reply is never shown anyway, and deliberation would only make
                 # the caller wait longer to hear the answer.
                 reason_used = False
+                reason_effort = None
 
                 vector_test = False
                 chat_history_review = False
@@ -200,7 +202,10 @@ class KnowledgeBaseStream(StreamBase):
                 # if there is a text response
                 vector_test, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.VECTOR_TEST_PREFIX)
                 think_used, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.THINK_PREFIX)
-                reason_used, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.REASON_PREFIX)
+                # '!reason' or '!reason:<effort>' ('!reason:low'); without an effort the config's 'reasoning_effort' applies.
+                reason_used, reason_effort, reason_bad_effort, user_input = LlamaUtils.report_and_remove_reason_keyword(user_input, self.REASON_PREFIX)
+                if reason_bad_effort is not None:
+                    logger.warning(f"{ColoredText.YELLOW_TEXT}session_id {mySessionDict['session_id']}: unknown reasoning effort [{reason_bad_effort}] in '{self.REASON_PREFIX}:{reason_bad_effort}' - using the configured default. Known levels: {', '.join(ChatTemplate.EFFORT_LEVELS)}.{ColoredText.END_TEXT}")
                 chat_history_review, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.SEE_PAST_PREFIX)
 
 
@@ -309,7 +314,7 @@ class KnowledgeBaseStream(StreamBase):
                     # family specific. See StreamBase.generate_once.
                     full_response_content = self.generate_once(
                         messages_for_llm, local_stop, used_max_response_tokens,
-                        reason_used, mySessionDict['session_id'], used_tokens)
+                        reason_used, mySessionDict['session_id'], used_tokens, reasoning_effort=reason_effort)
 
                     # if there was a response AND we didnt look into the crystal ball (i.e. we want to save this interaction), continue
                     if full_response_content.strip():
@@ -495,6 +500,7 @@ class KnowledgeBaseStream(StreamBase):
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{KnowledgeBaseStream.SEE_PAST_PREFIX}' to see the chat history that WOULD have been sent to the LLM; note it does not and is just for you to review it.{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{KnowledgeBaseStream.THINK_PREFIX}' followed by your prompt to get the LLM to really dig deep in its memory; what this really means is the 'long term' chat history of the vector database will have ample amount of room to try to find the answer from previous conversations. This is useful if you are asking for information that is well outside of the context history window. Note that if the entire chat history fits within the context, the database will not be used (as there is no need, its all there).{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{KnowledgeBaseStream.REASON_PREFIX}' followed by your prompt to let the model reason before it answers, for that one turn - useful for a question that needs several knowledge base entries combined. Only the answer is returned; the deliberation is discarded, and never saved to the chat history. Expect a slower reply, and other sessions wait while it generates. Not to be confused with '{KnowledgeBaseStream.THINK_PREFIX}', which searches the knowledge base more widely but does not change how the model answers; the two can be combined. Spoken sessions never reason.{ColoredText.END_TEXT}\n"
+        retVal += f"{ColoredText.BLUE_TEXT}  Add an effort to set how hard it thinks: '{KnowledgeBaseStream.REASON_PREFIX}:low', '{KnowledgeBaseStream.REASON_PREFIX}:medium' or '{KnowledgeBaseStream.REASON_PREFIX}:high'. Plain '{KnowledgeBaseStream.REASON_PREFIX}' uses the system config's 'reasoning_effort' (high unless set). Only models with an effort setting (Qwen 3.8, Muse Glimmer) are affected; others ignore it.{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Type '{KnowledgeBaseStream.VECTOR_TEST_PREFIX}' followed by your prompt tests the vector database; it will show you everything that would have been selected from the vector database. This does not contact the LLM.{ColoredText.END_TEXT}\n"
         retVal += f"{ColoredText.BLUE_TEXT}* Sometimes, you want to send instructions for this round of chat to the LLM, bout you dont want the instructions saved to the vector database _or_ the chat history; in those cases, wrap instructions in the '{KnowledgeBaseStream.HIDDEN_INSTRUCTION_DELIMITER}' delimiter like so: 'Tell me about Artificial intelligence{KnowledgeBaseStream.HIDDEN_INSTRUCTION_DELIMITER} , but please use no more than 50 characters{KnowledgeBaseStream.HIDDEN_INSTRUCTION_DELIMITER}.' This way the instructions will not be saved (so it wont influence future generations).{ColoredText.END_TEXT}\n"
 

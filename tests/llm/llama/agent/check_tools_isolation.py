@@ -134,7 +134,7 @@ def runtime_checks():
 
     # set_thinking needs an installed handler; there is no model, so neutralise it for this test only.
     import amadeo_utils.ai.llm.llama.chat_template as CT
-    CT.set_thinking = lambda llm, thinking: False
+    CT.set_thinking = lambda llm, thinking, effort=None: False
 
     tool = {"type": "function", "function": {"name": "get_datetime", "parameters": {"type": "object"}}}
     args = ([{"role": "system", "content": "S"}, {"role": "user", "content": "U"}], [], 64, False, "sess", 0)

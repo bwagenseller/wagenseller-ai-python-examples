@@ -66,6 +66,11 @@ class LlamaUtils:
     # reply - out of the same max_tokens as the answer. 0 for every model whose suppression is a real switch.
     SUPPRESSED_REASONING_TOKENS = 0
 
+    # The reasoning effort of a '!reason' turn when the config does not set 'reasoning_effort' and the turn does not
+    # ask for one ('!reason:low'). One of chat_template.EFFORT_LEVELS. 'high' is what every supporting template does
+    # by default anyway (Qwen 3.8's 'xhigh', Muse Glimmer's 'high'); models without an effort setting ignore it. CS-30.
+    REASONING_EFFORT = ChatTemplate.DEFAULT_EFFORT
+
     # The answer budgets behind the length prefixes ('!veryshort' ... '!verylong'). A system config may override any of
     # them via an optional 'response_token_presets' object; any preset it leaves out keeps the value here.
     RESPONSE_TOKEN_PRESETS = {
@@ -458,6 +463,7 @@ class LlamaUtils:
         parser.add_argument("-kvt", "--kv-cache-type", default=LlamaUtils.KV_CACHE_TYPE, choices=list(LlamaUtils.KV_CACHE_TYPES),help="The precision of the generative model's KV cache (the conversation's working memory in VRAM). 'f16' is the default; 'q8_0' halves the cache with negligible quality cost and is what lets Gemma 4 fit on a 32 GB card; the 4-bit types quarter it but begin to cost quality. Anything other than f16 requires '--flash-attn'.")
         parser.add_argument("-rbt", "--reasoning-budget-tokens", type=int, default=LlamaUtils.REASONING_BUDGET_TOKENS,help="Extra tokens a '!reason' turn may spend deliberating, on top of the normal response budget (capped at half the context left). Only matters for models with a reasoning mode.")
         parser.add_argument("-srt", "--suppressed-reasoning-tokens", type=int, default=LlamaUtils.SUPPRESSED_REASONING_TOKENS,help="Extra tokens added silently to every ordinary turn, for a model that deliberates even with reasoning suppressed (Muse Glimmer). Leave at 0 for everything else. The length-prefix budgets have no command-line form; set them with 'response_token_presets' in a system config JSON.")
+        parser.add_argument("-re", "--reasoning-effort", type=str, default=LlamaUtils.REASONING_EFFORT,help="How hard a '!reason' turn thinks: low, medium or high (alias xhigh). A single turn can override it with '!reason:low' etc. Only Qwen 3.8 and Muse Glimmer have an effort setting; other models ignore it.")
         parser.add_argument("-gl", "--gpu-layers", type=int, default=LlamaUtils.GPU_LAYERS,help="How many GPU layers do you want for the text generator model? -1 means try to get them all, but be warned: if the GPU layers are too high, the model will not fit in VRAM this will fail. This number is usually between 10 and 70, IF -1 does not work.")
         parser.add_argument("-egl", "--embedding-gpu-layers", type=int, default=LlamaUtils.EMBEDDING_GPU_LAYERS,help="Similar to --gpu-layers but for the embedding model (see that description). You will usually want -1 for this. If -1 doesn't work, you can try some value between 10 and 100, but if -1 doesnt work, you probably have much bigger problems as embedding models are very small.")
         parser.add_argument("-mct", "--max-context-tokens", type=int, default=LlamaUtils.MAX_CTX,help="Known as 'n_ctx' in the llama binary, this is the max token count for the entire conversation, including vector database retrieval, chat history, current prompt, and LLM response. This should usually be a power of 2, and common choices are 512, 2048, 4096, or 8192, but it can go higher. Llama 3 models typically have n_ctx of 8192 or more. Just know that the space this tames is n_ctx^2 and it does count against your VRAM.")
@@ -684,6 +690,7 @@ class LlamaUtils:
                 argDict['response_token_presets'] = LlamaUtils.resolve_response_token_presets(config_dict.get('response_token_presets'))
                 argDict['reasoning_budget_tokens'] = LlamaUtils.resolve_token_count(config_dict.get('reasoning_budget_tokens', LlamaUtils.REASONING_BUDGET_TOKENS), 'reasoning_budget_tokens')
                 argDict['suppressed_reasoning_tokens'] = LlamaUtils.resolve_token_count(config_dict.get('suppressed_reasoning_tokens', LlamaUtils.SUPPRESSED_REASONING_TOKENS), 'suppressed_reasoning_tokens')
+                argDict['reasoning_effort'] = LlamaUtils.resolve_reasoning_effort(config_dict.get('reasoning_effort', LlamaUtils.REASONING_EFFORT))
                 argDict['repeat_penalty'] = config_dict.get('repeat_penalty', LlamaUtils.REPEAT_PENALITY)
 
                 log_func(f"{ColoredText.BLUE_TEXT}LlamaUtils.get_system_args_dict: System config loaded from JSON file {json_config_file}; the generating model is '{argDict['generating_model']}' and the embedding model is '{argDict['embedding_model']}'.{ColoredText.END_TEXT}")
@@ -722,6 +729,7 @@ class LlamaUtils:
             argDict['response_token_presets'] = dict(LlamaUtils.RESPONSE_TOKEN_PRESETS)
             argDict['reasoning_budget_tokens'] = LlamaUtils.resolve_token_count(args.reasoning_budget_tokens, 'reasoning_budget_tokens')
             argDict['suppressed_reasoning_tokens'] = LlamaUtils.resolve_token_count(args.suppressed_reasoning_tokens, 'suppressed_reasoning_tokens')
+            argDict['reasoning_effort'] = LlamaUtils.resolve_reasoning_effort(args.reasoning_effort)
             argDict['repeat_penalty'] = args.repeat_penalty
 
             log_func(f"{ColoredText.BLUE_TEXT}LlamaUtils.get_system_args_dict: System config loaded from args / defaults; the generating model is '{argDict['generating_model']}' and the embedding model is '{argDict['embedding_model']}'.{ColoredText.END_TEXT}")
@@ -979,6 +987,7 @@ class LlamaUtils:
                     argDict['response_token_presets'] = LlamaUtils.resolve_response_token_presets(config_dict.get('response_token_presets'))
                     argDict['reasoning_budget_tokens'] = LlamaUtils.resolve_token_count(config_dict.get('reasoning_budget_tokens', LlamaUtils.REASONING_BUDGET_TOKENS), 'reasoning_budget_tokens')
                     argDict['suppressed_reasoning_tokens'] = LlamaUtils.resolve_token_count(config_dict.get('suppressed_reasoning_tokens', LlamaUtils.SUPPRESSED_REASONING_TOKENS), 'suppressed_reasoning_tokens')
+                    argDict['reasoning_effort'] = LlamaUtils.resolve_reasoning_effort(config_dict.get('reasoning_effort', LlamaUtils.REASONING_EFFORT))
 
                     log_func(f"{ColoredText.BLUE_TEXT}LlamaUtils.get_args_dict_role_play_server: Config loaded from JSON file {json_config_file}; prompt directory is '{argDict['system_prompt_dir']}' and base convo directory is '{argDict['base_convo_dir']}'.{ColoredText.END_TEXT}")
                     use_default_arg_config = False
@@ -1026,6 +1035,7 @@ class LlamaUtils:
                 argDict['response_token_presets'] = dict(LlamaUtils.RESPONSE_TOKEN_PRESETS)
                 argDict['reasoning_budget_tokens'] = LlamaUtils.resolve_token_count(args.reasoning_budget_tokens, 'reasoning_budget_tokens')
                 argDict['suppressed_reasoning_tokens'] = LlamaUtils.resolve_token_count(args.suppressed_reasoning_tokens, 'suppressed_reasoning_tokens')
+                argDict['reasoning_effort'] = LlamaUtils.resolve_reasoning_effort(args.reasoning_effort)
 
                 log_func(f"{ColoredText.BLUE_TEXT}LlamaUtils.get_args_dict_role_play_server: Config loaded from args / defaults; prompt directory is '{argDict['system_prompt_dir']}' and base convo directory is '{argDict['base_convo_dir']}'.{ColoredText.END_TEXT}")
 
@@ -1087,6 +1097,7 @@ class LlamaUtils:
         # own validators (resolve_response_token_presets / resolve_token_count) raise ValueError instead.
         'reasoning_budget_tokens': object,
         'suppressed_reasoning_tokens': object,
+        'reasoning_effort': object,
         'client_idle_timeout_seconds': object,     # validated by resolve_idle_timeout, like the token settings
         'log_file': str,    # also log to this file (see amadeo_utils.logging_utils); missing = screen only
     }
@@ -1147,6 +1158,7 @@ class LlamaUtils:
             # Deliberation allowances for reasoning models (CS-18).
             'reasoning_budget_tokens': LlamaUtils.resolve_token_count(config_dict.get('reasoning_budget_tokens', LlamaUtils.REASONING_BUDGET_TOKENS), 'reasoning_budget_tokens'),
             'suppressed_reasoning_tokens': LlamaUtils.resolve_token_count(config_dict.get('suppressed_reasoning_tokens', LlamaUtils.SUPPRESSED_REASONING_TOKENS), 'suppressed_reasoning_tokens'),
+            'reasoning_effort': LlamaUtils.resolve_reasoning_effort(config_dict.get('reasoning_effort', LlamaUtils.REASONING_EFFORT)),
             # Passed to AmadeoServer by the server scripts; 0 = never close an idle client.
             'client_idle_timeout_seconds': LlamaUtils.resolve_idle_timeout(config_dict.get('client_idle_timeout_seconds', LlamaUtils.CLIENT_IDLE_TIMEOUT_SECONDS)),
             # Read by the server scripts (amadeo_utils.logging_utils.add_log_file); '' = screen only
@@ -1235,6 +1247,7 @@ class LlamaUtils:
                 argDict['kv_cache_type'] = args.kv_cache_type
                 argDict['reasoning_budget_tokens'] = LlamaUtils.resolve_token_count(args.reasoning_budget_tokens, 'reasoning_budget_tokens')
                 argDict['suppressed_reasoning_tokens'] = LlamaUtils.resolve_token_count(args.suppressed_reasoning_tokens, 'suppressed_reasoning_tokens')
+                argDict['reasoning_effort'] = LlamaUtils.resolve_reasoning_effort(args.reasoning_effort)
 
                 log_func(f"{ColoredText.BLUE_TEXT}LlamaUtils.get_args_dict_knowledge_base_server: Config loaded from args / defaults; system prompt file is '{argDict['system_prompt_file']}'.{ColoredText.END_TEXT}")
 
@@ -1339,7 +1352,7 @@ class LlamaUtils:
         Returns:
             dict: A dictionary containing the scraped configuration fields. All fields are required except
                   'model_type', 'chat_format', 'gpu', 'split_gpus', 'flash_attn', 'kv_cache_type', 'response_token_presets', 'reasoning_budget_tokens',
-                  'suppressed_reasoning_tokens', and 'repeat_penalty'. An example of a JSON doc:
+                  'suppressed_reasoning_tokens', 'reasoning_effort', and 'repeat_penalty'. An example of a JSON doc:
             {
                 "base_model_dir": "/home/kevin/ai/models/llama.cpp",
                 "base_embedding_dir": "/home/kevin/ai/models/llama.cpp/embedding_models",
@@ -1354,6 +1367,7 @@ class LlamaUtils:
                 "kv_cache_type": "f16",
                 "reasoning_budget_tokens": 2048,
                 "suppressed_reasoning_tokens": 0,
+                "reasoning_effort": "high",
                 "response_token_presets": {"veryshort": 32, "short": 64, "medium": 128, "normal": 256, "long": 512, "verylong": 1024},
                 "gpu_layers": 57,
                 "embedding_gpu_layers": -1,
@@ -1413,6 +1427,7 @@ class LlamaUtils:
             'response_token_presets': object,
             'reasoning_budget_tokens': object,
             'suppressed_reasoning_tokens': object,
+            'reasoning_effort': object,
             'repeat_penalty': float
         }
 
@@ -1486,7 +1501,7 @@ class LlamaUtils:
         Returns:
             dict: A dictionary containing the scraped configuration fields. All fields are required except
                   'model_type', 'chat_format', 'encrypted', 'debug', 'gpu', 'split_gpus', 'flash_attn', 'kv_cache_type', 'response_token_presets',
-                  'reasoning_budget_tokens', and 'suppressed_reasoning_tokens'. An example of a JSON doc:
+                  'reasoning_budget_tokens', 'suppressed_reasoning_tokens', and 'reasoning_effort'. An example of a JSON doc:
             {
                 "host": "127.0.0.1",
                 "port": 65440,
@@ -1507,6 +1522,7 @@ class LlamaUtils:
                 "kv_cache_type": "f16",
                 "reasoning_budget_tokens": 2048,
                 "suppressed_reasoning_tokens": 0,
+                "reasoning_effort": "high",
                 "response_token_presets": {"veryshort": 32, "short": 64, "medium": 128, "normal": 256, "long": 512, "verylong": 1024},
                 "gpu_layers": 57,
                 "embedding_gpu_layers": -1,
@@ -1579,6 +1595,7 @@ class LlamaUtils:
             'response_token_presets': object,
             'reasoning_budget_tokens': object,
             'suppressed_reasoning_tokens': object,
+            'reasoning_effort': object,
             'client_idle_timeout_seconds': object,    # validated by resolve_idle_timeout
             'log_file': str     # also log to this file (see amadeo_utils.logging_utils); missing = screen only
         }
@@ -1601,7 +1618,7 @@ class LlamaUtils:
         Returns:
             dict: A dictionary containing the scraped configuration fields. All fields are required except
                   'model_type', 'chat_format', 'debug', 'gpu', 'split_gpus', 'flash_attn', 'kv_cache_type',
-                  'reasoning_budget_tokens', and 'suppressed_reasoning_tokens'. An example of a JSON doc:
+                  'reasoning_budget_tokens', 'suppressed_reasoning_tokens', and 'reasoning_effort'. An example of a JSON doc:
             {
                 "host": "127.0.0.1",
                 "port": 65450,
@@ -1622,6 +1639,7 @@ class LlamaUtils:
                 "kv_cache_type": "f16",
                 "reasoning_budget_tokens": 2048,
                 "suppressed_reasoning_tokens": 0,
+                "reasoning_effort": "high",
                 "gpu_layers": 57,
                 "embedding_gpu_layers": -1,
                 "max_context_tokens": 4096,
@@ -1900,6 +1918,54 @@ class LlamaUtils:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
             raise ValueError(f"'client_idle_timeout_seconds' must be a number of seconds, 0 (never) or more, not {value!r}.")
         return float(value)
+
+    @staticmethod
+    def resolve_reasoning_effort(value) -> str:
+        """
+        Validates a 'reasoning_effort' setting from a config or the command line.
+
+        :param value: The configured value: 'low', 'medium' or 'high' (case-insensitive; 'xhigh' is accepted for 'high').
+        :return: The canonical level, one of chat_template.EFFORT_LEVELS.
+        :raises ValueError: If the value is not a known level - ValueError for the reason given in
+                            resolve_response_token_presets.
+        """
+        try:
+            return ChatTemplate.normalize_effort(value)
+        except ValueError as e:
+            raise ValueError(f"'reasoning_effort': {e}") from None
+
+    @staticmethod
+    def report_and_remove_reason_keyword(input_string: str, prefix: str):
+        """
+        Finds a reasoning command - '!reason', or '!reason:<effort>' - and removes its first occurrence from the input.
+
+        report_and_remove_keyword() cannot be used for this: it would remove '!reason' and leave ':low' in the prompt.
+        The match is case-insensitive and, like report_and_remove_keyword(), not anchored to the start of the input.
+
+        Args:
+            input_string (str): The user's input.
+            prefix (str): The command, e.g. '!reason'.
+
+        Returns:
+            tuple[bool, str | None, str | None, str]:
+                1. True if the command was present.
+                2. The requested effort, canonical (see chat_template.normalize_effort()), or None if none was given
+                   or it was not recognised - the caller then uses its configured default.
+                3. The unrecognised effort text, if one was given ('!reason:huge' -> 'huge'), so the caller can say so;
+                   None otherwise.
+                4. The input with the command (and its ':<effort>') removed.
+        """
+        match = re.search(re.escape(prefix) + r"(?::([\w\-]+))?", input_string, flags=re.IGNORECASE)
+        if match is None:
+            return False, None, None, input_string
+        remaining = input_string[:match.start()] + input_string[match.end():]
+        requested = match.group(1)
+        if requested is None:
+            return True, None, None, remaining
+        try:
+            return True, ChatTemplate.normalize_effort(requested), None, remaining
+        except ValueError:
+            return True, None, requested, remaining
 
     @staticmethod
     def resolve_token_count(value, name: str) -> int:

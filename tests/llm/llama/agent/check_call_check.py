@@ -71,11 +71,11 @@ def make_stream(ToolStream, ChatTemplate, script, refuse=(), fail=(), replies=No
     scripted = list(script)
     seen = {'prompts': []}
 
-    def generate_raw(messages, stops, max_tokens, reason, session_id, used_tokens, tools=None):
+    def generate_raw(messages, stops, max_tokens, reason, session_id, used_tokens, tools=None, reasoning_effort=None):
         seen['prompts'].append([dict(m) for m in messages])
         return scripted.pop(0), []
 
-    def run_one_call(session, name, arguments, policy, taint, result, *rest):
+    def run_one_call(session, name, arguments, policy, taint, result, *rest, **kwargs):
         if name in refuse:
             result.refused.append(name)
             return "refused"

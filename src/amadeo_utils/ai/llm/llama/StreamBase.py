@@ -745,7 +745,8 @@ class StreamBase:
         return dumped_items
 
     def generate_once(self, messages: List[Dict[str, Any]], local_stop: List[str], max_response_tokens: int,
-                      reason_used: bool, session_id: str, used_tokens: int) -> str:
+                      reason_used: bool, session_id: str, used_tokens: int,
+                      reasoning_effort: Optional[str] = None) -> str:
         """
         Runs one generation and returns the cleaned answer.
 
@@ -765,6 +766,7 @@ class StreamBase:
             reason_used: whether the model should reason on this turn.
             session_id: for logging only.
             used_tokens: for logging only.
+            reasoning_effort: this turn's effort ('!reason:low'), or None for the config's 'reasoning_effort'.
 
         Returns:
             str: the answer, with any reasoning removed and any trailing stop string truncated.
@@ -773,7 +775,7 @@ class StreamBase:
             RuntimeError: if the models were released while this request was queued.
         """
         full_response_content, answer_stop = self.generate_raw(messages, local_stop, max_response_tokens, reason_used,
-                                                               session_id, used_tokens)
+                                                               session_id, used_tokens, reasoning_effort=reasoning_effort)
 
         # Strip any reasoning before the response goes any further, so that deliberation never reaches the client (or a
         # text-to-speech voice), the vector database or the chat history, where it would be replayed to the model as
@@ -785,7 +787,8 @@ class StreamBase:
 
     def generate_raw(self, messages: List[Dict[str, Any]], local_stop: List[str], max_response_tokens: int,
                      reason_used: bool, session_id: str, used_tokens: int,
-                     tools: Optional[List[Dict[str, Any]]] = None) -> Tuple[str, List[str]]:
+                     tools: Optional[List[Dict[str, Any]]] = None,
+                     reasoning_effort: Optional[str] = None) -> Tuple[str, List[str]]:
         """
         Runs one generation and returns the model's output untouched, with reasoning and any tool calls still in it.
 
@@ -811,6 +814,9 @@ class StreamBase:
             session_id: for logging only.
             used_tokens: for logging only.
             tools: tool definitions in OpenAI function form, or None to offer none.
+            reasoning_effort: this generation's effort, one of chat_template.EFFORT_LEVELS ('!reason:low'), or None for
+                the config's 'reasoning_effort' (default 'high'). Only used when 'reason_used' is True, and only by
+                models whose template has an effort setting (see chat_template.supports_effort()).
 
         Returns:
             Tuple[str, List[str]]: the raw generated text (without the stop string that ended it), and the stops that
@@ -828,7 +834,10 @@ class StreamBase:
         # for such models they are applied to the stripped answer instead. See ChatTemplate.split_stops.
         generation_stop, answer_stop = ChatTemplate.split_stops(self.llm_generator, local_stop)
 
-        logger.info(f"{ColoredText.BLUE_TEXT}Sending to the LLM generator for session_id {session_id} ... used_tokens: {used_tokens} generating_max_context_tokens: {self.argsDict['generating_max_context_tokens']} used_max_response_tokens: {max_response_tokens} reasoning: {reason_used and self.thinking_supported}{ColoredText.END_TEXT}")
+        # A turn's own effort wins over the config's; neither matters unless this turn reasons.
+        effort = (reasoning_effort or self.argsDict.get('reasoning_effort', LlamaUtils.REASONING_EFFORT)) if reason_used else None
+
+        logger.info(f"{ColoredText.BLUE_TEXT}Sending to the LLM generator for session_id {session_id} ... used_tokens: {used_tokens} generating_max_context_tokens: {self.argsDict['generating_max_context_tokens']} used_max_response_tokens: {max_response_tokens} reasoning: {reason_used and self.thinking_supported}{f' (effort {effort})' if effort and ChatTemplate.supports_effort(self.llm_generator) else ''}{ColoredText.END_TEXT}")
 
         completion_args = dict(
             messages=messages,
@@ -849,7 +858,7 @@ class StreamBase:
             # Set INSIDE the lock. Reasoning mode is a property of the shared generator, not of a session,
             # so setting it outside would let one session's '!reason' turn leak into whichever other session
             # happened to generate next.
-            ChatTemplate.set_thinking(self.llm_generator, reason_used)
+            ChatTemplate.set_thinking(self.llm_generator, reason_used, effort)
 
             llama_response = self.llm_generator.create_chat_completion(**completion_args)
 

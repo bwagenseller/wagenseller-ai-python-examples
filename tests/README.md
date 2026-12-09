@@ -17,6 +17,11 @@ tests/run_tests.sh llm/llama/agent    # only the suites under one folder
 While another process holds the GPU, prefix with `CUDA_VISIBLE_DEVICES=`: every model-loading check here runs on
 the CPU, and would otherwise fail trying to allocate GPU memory, which is not a code failure.
 
+A harness whose capture depends on floating-point results must hide the GPU itself, before `llama_cpp` is imported
+(`os.environ["CUDA_VISIBLE_DEVICES"] = ""`), as `llm/llama/streams/golden_response.py` does. Even with 0 GPU layers, a
+CUDA build of llama.cpp offloads big batched work (embeddings) to any GPU it can see, and the GPU rounds differently
+from the CPU. Near-tied vector-search scores then reorder, and the baseline would match only when the GPU is visible.
+
 `AMADEO_TEST_SRC=/path/to/another/src` runs the tests against another copy of the library. Use it to take a
 baseline from the committed code (`git archive HEAD src | tar -x -C /tmp/head`), or to check that a deliberately
 broken copy is caught.
@@ -60,6 +65,7 @@ tests/
   conversational_ai/            the conversational AI pipeline: wake words, agents, ASR gate, client config
   logging/                      server log files (amadeo_utils.logging_utils) and the servers' 'log_file' setting
   asr/                          speech to text support: speaker identification (voice recognition)
+  utils/                        the stand-alone utility scripts (scripts/utils/): directory encryption
   security/                     network / file-write audits (run by hand; no suite)
 ```
 

@@ -603,9 +603,13 @@ class ToolStream(StreamBase):
         if session['spoken_response']:
             think_used = LlamaUtils.report_keyword(user_input, self.SPEECH_THINK_PREFIX)
             reason_used = chat_history_review = False
+            reason_effort = None
         else:
             think_used, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.THINK_PREFIX)
-            reason_used, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.REASON_PREFIX)
+            # '!reason' or '!reason:<effort>' ('!reason:low'); without an effort the config's 'reasoning_effort' applies.
+            reason_used, reason_effort, reason_bad_effort, user_input = LlamaUtils.report_and_remove_reason_keyword(user_input, self.REASON_PREFIX)
+            if reason_bad_effort is not None:
+                logger.warning(f"{ColoredText.YELLOW_TEXT}session_id {session['session_id']}: unknown reasoning effort [{reason_bad_effort}] in '{self.REASON_PREFIX}:{reason_bad_effort}' - using the configured default. Known levels: {', '.join(ChatTemplate.EFFORT_LEVELS)}.{ColoredText.END_TEXT}")
             chat_history_review, user_input = LlamaUtils.report_and_remove_keyword(user_input, self.SEE_PAST_PREFIX)
 
         spoken = session['spoken_response']
@@ -646,10 +650,12 @@ class ToolStream(StreamBase):
                 result = self.run_tool_loop(session, assembled.messages, session['policy'], session['taint'],
                                             reason_used, max_response_tokens, assembled.used_tokens,
                                             session['max_tool_rounds'], self._clock(),
-                                            request=LlamaUtils.remove_instructions(user_input, self.HIDDEN_INSTRUCTION_DELIMITER))
+                                            request=LlamaUtils.remove_instructions(user_input, self.HIDDEN_INSTRUCTION_DELIMITER),
+                                            reasoning_effort=reason_effort)
             else:
                 result = LoopResult(answer=self.generate_once(assembled.messages, self.LOCAL_STOP, max_response_tokens,
-                                                              reason_used, session['session_id'], assembled.used_tokens).strip(),
+                                                              reason_used, session['session_id'], assembled.used_tokens,
+                                                              reasoning_effort=reason_effort).strip(),
                                     notices=["Tools are disabled: this model has no tool-call format I can read."],
                                     generations=1)
         except Exception as e:
@@ -817,7 +823,8 @@ class ToolStream(StreamBase):
 
     def run_tool_loop(self, session: Dict[str, Any], messages: List[Dict[str, Any]], policy: Tools.ToolPolicy,
                       taint: Tools.Taint, reason_used: bool, max_response_tokens: int, used_tokens: int,
-                      max_rounds: int, turn_start: float, worker: bool = False, request: str = "") -> LoopResult:
+                      max_rounds: int, turn_start: float, worker: bool = False, request: str = "",
+                      reasoning_effort: Optional[str] = None) -> LoopResult:
         """
         Generate, run the calls, feed results back; repeat until an answer or a cap.
 
@@ -839,6 +846,7 @@ class ToolStream(StreamBase):
             worker: True for a delegate worker's loop - the only loop that takes notes (see _take_notes).
             request: The user's request as typed or spoken (hidden instructions removed), for the tools' call checks.
                 Empty - as for a worker - turns the check off.
+            reasoning_effort: This turn's effort ('!reason:low'), or None for the config's; passed on to a worker.
 
         Returns:
             LoopResult
@@ -860,14 +868,16 @@ class ToolStream(StreamBase):
             offered = [] if final else self._offered_tools(policy, taint)
             defs = Tools.definitions(offered)
             if worker and not final and self._notes_due(scratch, pending, defs, max_response_tokens, context_limit):
-                self._take_notes(session, scratch, pending, result, reason_used, used_tokens, context_limit)
+                self._take_notes(session, scratch, pending, result, reason_used, used_tokens, context_limit,
+                                 reasoning_effort=reasoning_effort)
             if not final and self._prompt_tokens(scratch, defs) + max_response_tokens > context_limit:
                 final, offered, defs = 'context_cap', [], []
             if final:
                 self._fit_for_final_pass(scratch, max_response_tokens, context_limit)
 
             raw, answer_stop = self.generate_raw(scratch, self.LOCAL_STOP, max_response_tokens, reason_used,
-                                                 session['session_id'], used_tokens, tools=defs or None)
+                                                 session['session_id'], used_tokens, tools=defs or None,
+                                                 reasoning_effort=reasoning_effort)
             result.generations += 1
             parsed = ChatTemplate.parse_tool_calls(raw, self.llm_generator, tools=defs, thinking=reason_used)
 
@@ -922,7 +932,8 @@ class ToolStream(StreamBase):
             for call, parsed_call in zip(calls, parsed.calls):
                 replies_before = len(result.replies)
                 content = self._run_one_call(session, parsed_call["name"], parsed_call["arguments"], policy, taint,
-                                             result, reason_used, max_response_tokens, turn_start, result_cap)
+                                             result, reason_used, max_response_tokens, turn_start, result_cap,
+                                             reasoning_effort=reasoning_effort)
                 if len(result.replies) == replies_before:      # every path but a successful run leaves no reply
                     result.replies.append(None)
                 scratch.append({"role": "tool", "tool_call_id": call["id"], "name": parsed_call["name"], "content": content})
@@ -1026,7 +1037,8 @@ class ToolStream(StreamBase):
         return room < self.worker_notes_trigger * context_limit
 
     def _take_notes(self, session: Dict[str, Any], scratch: List[Dict[str, Any]], pending: List[int],
-                    result: LoopResult, reason_used: bool, used_tokens: int, context_limit: float):
+                    result: LoopResult, reason_used: bool, used_tokens: int, context_limit: float,
+                    reasoning_effort: Optional[str] = None):
         """
         Has the worker write notes on its pending raw results, then replaces those results with the notes.
 
@@ -1042,7 +1054,7 @@ class ToolStream(StreamBase):
         if self._prompt_tokens(probe, []) + self.worker_notes_tokens > context_limit:
             return
         raw, stop = self.generate_raw(probe, self.LOCAL_STOP, self.worker_notes_tokens, reason_used,
-                                      session['session_id'], used_tokens, tools=None)
+                                      session['session_id'], used_tokens, tools=None, reasoning_effort=reasoning_effort)
         result.generations += 1
         parsed = ChatTemplate.parse_tool_calls(raw, self.llm_generator, tools=[], thinking=reason_used)
         if parsed.kind != ChatTemplate.TOOL_PARSE_ANSWER:
@@ -1088,7 +1100,8 @@ class ToolStream(StreamBase):
         return min(self.max_result_chars, max(self.MIN_RESULT_TOKENS, int(share)) * 4)
 
     def _run_one_call(self, session, name, arguments, policy, taint, result: LoopResult, reason_used,
-                      max_response_tokens, turn_start, result_cap: Optional[int] = None) -> str:
+                      max_response_tokens, turn_start, result_cap: Optional[int] = None,
+                      reasoning_effort: Optional[str] = None) -> str:
         """
         Runs one call after the last-moment policy check and any approval, and returns what the model is told.
         Updates 'result' (executed, refused, notices, calls) and 'taint'. 'result_cap' is this round's per-result cap
@@ -1102,7 +1115,8 @@ class ToolStream(StreamBase):
             return f"Refused: {refusal}"
 
         if name == Tools.DELEGATE:
-            return self._run_delegate(session, arguments, policy, taint, result, reason_used, max_response_tokens, turn_start)
+            return self._run_delegate(session, arguments, policy, taint, result, reason_used, max_response_tokens, turn_start,
+                                      reasoning_effort=reasoning_effort)
         if name == Tools.RECALL:
             return self._run_recall(session, arguments, result)
 
@@ -1132,7 +1146,7 @@ class ToolStream(StreamBase):
         return outcome.content
 
     def _run_delegate(self, session, arguments, policy, taint, result: LoopResult, reason_used,
-                      max_response_tokens, turn_start) -> str:
+                      max_response_tokens, turn_start, reasoning_effort: Optional[str] = None) -> str:
         """
         Runs a worker loop on the task and quarantines its answer: shown to the user, stored, never returned here.
 
@@ -1160,7 +1174,8 @@ class ToolStream(StreamBase):
 
         started = time.monotonic()
         worker = self.run_tool_loop(session, worker_messages, policy.worker_policy(), Tools.Taint(), reason_used,
-                                    max_response_tokens, 0, self.max_tool_rounds, turn_start, worker=True)
+                                    max_response_tokens, 0, self.max_tool_rounds, turn_start, worker=True,
+                                    reasoning_effort=reasoning_effort)
         self.audit.record(session['session_id'], Tools.DELEGATE, arguments, 'ok', time.monotonic() - started)
         result.executed.append(Tools.DELEGATE)
         result.executed += worker.executed
@@ -1470,7 +1485,7 @@ class ToolStream(StreamBase):
         return "\n".join([
             f"{ColoredText.BLUE_TEXT}* '{ToolStream.SAVE_PREFIX}' saves this conversation; '{ToolStream.LOAD_PREFIX}' restores the saved one.{ColoredText.END_TEXT}",
             f"{ColoredText.BLUE_TEXT}* '{ToolStream.THINK_PREFIX}' before a prompt searches the conversation's memory more widely.{ColoredText.END_TEXT}",
-            f"{ColoredText.BLUE_TEXT}* '{ToolStream.REASON_PREFIX}' before a prompt lets the model reason first (slower).{ColoredText.END_TEXT}",
+            f"{ColoredText.BLUE_TEXT}* '{ToolStream.REASON_PREFIX}' before a prompt lets the model reason first (slower). '{ToolStream.REASON_PREFIX}:low' / ':medium' / ':high' sets how hard it thinks (default: the config's 'reasoning_effort', high unless set; only Qwen 3.8 and Muse Glimmer have the setting).{ColoredText.END_TEXT}",
             f"{ColoredText.BLUE_TEXT}* '{ToolStream.SEE_PAST_PREFIX}' before a prompt shows what would be sent to the model, without sending it.{ColoredText.END_TEXT}",
             f"{ColoredText.BLUE_TEXT}* Text wrapped in '{ToolStream.HIDDEN_INSTRUCTION_DELIMITER}' is sent this turn only and never saved.{ColoredText.END_TEXT}",
         ])
