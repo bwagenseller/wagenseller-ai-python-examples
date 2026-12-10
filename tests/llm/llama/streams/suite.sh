@@ -42,6 +42,7 @@ run "one_shot: stateless, no session touched, in all three families" "$PY" check
 run "optional prompt encryption: decrypt in memory, plaintext unchanged" "$PY" check_prompt_encryption.py
 run "every reasoning architecture has its own scheme (Qwen 3.8 = Qwen 3.6)" "$PY" check_arch_schemes.py
 run "reasoning effort: config key, '!reason:<effort>', per-model translation" "$PY" check_reasoning_effort.py
+run "control-token think + tool-call tags (Qwen 4) still reach the parsers" "$PY" check_control_think_tags.py
 run "vector search returns each stored round once, at its best score" "$PY" check_vector_search_dedupe.py
 
 OUT="$LOG_DIR/kb_server_config.json"

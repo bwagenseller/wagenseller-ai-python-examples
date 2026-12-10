@@ -52,7 +52,7 @@ class FakeLlm:
 
 
 # Every architecture with a reasoning mode that the stream / role-play / knowledge-base code supports.
-KNOWN = ["qwen35", "qwen35moe", "qwen3", "qwen3moe", "gemma4", "muse-glimmer"]
+KNOWN = ["qwen4exp", "qwen35", "qwen35moe", "qwen3", "qwen3moe", "gemma4", "muse-glimmer"]
 
 for arch in KNOWN:
     scheme = CT.scheme_for(FakeLlm(arch))
@@ -96,6 +96,19 @@ check("</think>" not in shown and shown.strip().endswith(ANSWER) and shown.start
 
 # Dense Qwen 3 ('qwen3', e.g. Qwen3-32B) had the same fall-through; it is handled like the MoE 'qwen3moe'.
 check(CT.scheme_for(FakeLlm("qwen3")) == CT.scheme_for(FakeLlm("qwen3moe")), "qwen3 (dense) and qwen3moe share one scheme")
+
+# CS-32 (2026-12-10): Qwen 4 reports 'qwen4exp'. Same as Qwen 3.6 / 3.8 except the effort translation, and its
+# template writes the think tags with no newlines ('<think>' opened in the prompt, '</think>' with no padding).
+q4 = FakeLlm("qwen4exp")
+s4, s38 = CT.scheme_for(q4), CT.scheme_for(q38)
+check({k: v for k, v in s4.items() if k != "effort"} == {k: v for k, v in s38.items() if k != "effort"},
+      "qwen4exp shares Qwen 3.8's scheme apart from effort", f"qwen4exp={s4} qwen35={s38}")
+check(CT.tool_scheme_for(q4) == CT.TOOL_SCHEME_QWEN_XML, "qwen4exp: tool calls parsed as Qwen XML")
+q4_closed = "Short answer wanted. Two sentences.</think>" + ANSWER
+check(CT.strip_reasoning(q4_closed, q4, thinking=True) == ANSWER, "qwen4exp: a closed think block with no newlines is stripped",
+      f"got {CT.strip_reasoning(q4_closed, q4, thinking=True)!r}")
+check(CT.strip_reasoning(cut_off, q4, thinking=True) == "", "qwen4exp: reasoning cut off before </think> is not kept",
+      f"got {CT.strip_reasoning(cut_off, q4, thinking=True)!r}")
 
 # The fall-through still exists for genuinely unknown models.
 check(CT.scheme_for(FakeLlm("some-future-arch")) is CT._DEFAULT_SCHEME, "an unknown architecture gets the default")

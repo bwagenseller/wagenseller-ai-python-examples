@@ -40,7 +40,15 @@ Each model family spells the control differently, so the mapping lives in _SCHEM
                                 _SCHEMES gets no reasoning control at all, and since an undefined
                                 'enable_thinking' means ON to these templates, the model then reasons
                                 on every turn and its deliberation is shown as the reply (CS-30).
-  - Gemma 4    ('gemma4')       'enable_thinking' (bool), with reasoning delimited by the
+  - Qwen 4     ('qwen4exp')     'enable_thinking' (bool), as Qwen 3.x, but with no newlines: off
+                                pre-closes '<think></think>', on opens a bare '<think>' in the prompt.
+                                Qwen 4 ships no Jinja template upstream (it uses a tiktoken encoder);
+                                the GGUF converters embed Qwen's 'tokenizer-compat' one. Same
+                                '<|im_end|>' turn end and '<tool_call><function=...>' XML (CS-32).
+                                Its GGUFs mark the think and tool-call tags as CONTROL tokens, which
+                                llama-cpp-python drops from output; install_chat_handler() puts them
+                                back (see render_control_protocol_tags()).
+  - Gemma 4    ('gemma4')     'enable_thinking' (bool), with reasoning delimited by the
                                 '<|channel>' / '<channel|>' pair.
   - Muse Glimmer ('muse-glimmer') 'reasoning_strength' (str), defaulting to 'high'. There is no
                                 hard off switch - the template renders the value as a plain
@@ -54,6 +62,8 @@ turn). This module speaks three portable levels - EFFORT_LEVELS, 'low' / 'medium
 each scheme's 'effort' entry translates them into its own variable:
   - Qwen 3.8   'reasoning_effort': 'low' / 'medium' / 'xhigh' (its own default is 'xhigh', and it
                rejects any other value, so 'high' must be translated, not passed through).
+  - Qwen 4     'reasoning_effort': 'low' / 'high' / 'xhigh' (plus 'off'; its default is 'high', and
+               it has no 'medium', so the portable 'medium' maps to its 'high').
   - Muse Glimmer 'reasoning_strength': free text, rendered as 'Reasoning strength: <value>.'
 Qwen 3.6 has the same scheme entry as 3.8 but no such variable in its template, so whether a model
 supports effort is decided by its scheme AND by the variable actually appearing in its template
@@ -127,9 +137,23 @@ _QWEN3_SCHEME: Dict[str, Any] = {
     "stops": ["<|im_end|>", "<|endoftext|>"],
 }
 
+# Qwen 4 ('qwen4exp'; e.g. Qwen4-35B-A3B). The same '<think>' / 'enable_thinking' / '<|im_end|>' /
+# Qwen-XML-tools shape as Qwen 3.6 / 3.8, so everything but 'effort' is shared with _QWEN36_SCHEME.
+# Its 'reasoning_effort' accepts only 'xhigh' / 'high' / 'low' / 'off' (it defaults to 'high' and
+# raises on anything else, 'medium' included), so the portable levels are translated: low -> low,
+# medium -> high (its default, the nearest middle setting), high -> xhigh. 'off' is never sent:
+# 'think_off' sends enable_thinking=False alone, which the template already treats as 'off', and it
+# raises if enable_thinking=False arrives with any effort other than 'off'.
+# Note 'qwen4exp' was first used by Qwen3.8-Flash-Next (2026-08); its template was not checked here.
+_QWEN4_SCHEME: Dict[str, Any] = dict(
+    _QWEN36_SCHEME,
+    effort={"param": "reasoning_effort", "values": {"low": "low", "medium": "high", "high": "xhigh"}},
+)
+
 _SCHEMES: Dict[str, Dict[str, Any]] = {
     "qwen35moe": _QWEN36_SCHEME,    # Qwen 3.6
     "qwen35": _QWEN36_SCHEME,       # Qwen 3.8 (CS-30)
+    "qwen4exp": _QWEN4_SCHEME,      # Qwen 4 (CS-32)
     "qwen3moe": _QWEN3_SCHEME,      # Qwen 3, mixture of experts
     "qwen3": _QWEN3_SCHEME,         # Qwen 3, dense (CS-30)
     "gemma4": {
@@ -1089,7 +1113,117 @@ def install_chat_handler(llm, thinking: bool = False):
 
     setattr(llm, _HANDLER_FORMATTER_ATTR, formatter)
     llm.chat_handler = formatter.to_chat_handler()
+    render_control_protocol_tags(llm)
     return formatter
+
+
+# Attribute set on a model whose 'detokenize' has been wrapped by render_control_protocol_tags(), so a second
+# install_chat_handler() on the same model does not wrap the wrapper.
+_TAG_DETOKENIZE_ATTR = "_amadeo_tag_detokenize"
+
+# The protocol delimiters that must reach our parsers as text, keyed by reasoning scheme AND by tool scheme (a model
+# contributes the tags of both of its schemes). Only Qwen's are at risk: Gemma's and Harmony's are not control tokens in
+# any GGUF we have. '<function=' / '<parameter=' are not listed because they are ordinary multi-token text in every
+# Qwen vocabulary; only the single-token wrappers can be control tokens.
+_PROTOCOL_TAGS: Dict[str, Tuple[str, ...]] = {
+    SCHEME_QWEN: ("<think>", "</think>"),
+    TOOL_SCHEME_QWEN_XML: ("<tool_call>", "</tool_call>"),
+}
+
+
+def _is_control_token(llm, token_id: int) -> bool:
+    """
+    Reports whether a vocabulary entry is a CONTROL token, which llama-cpp-python drops when detokenizing.
+
+    Separate from render_control_protocol_tags() so the check can be replaced in tests without a real model.
+
+    Args:
+        llm: A loaded llama_cpp.Llama instance.
+        token_id (int): The token to look up.
+
+    Returns:
+        bool: True if the token carries LLAMA_TOKEN_ATTR_CONTROL.
+    """
+    import llama_cpp   # local import: see 'Import ordering' in the module docstring
+    vocab = llama_cpp.llama_model_get_vocab(llm.model)
+    return bool(llama_cpp.llama_vocab_get_attr(vocab, token_id) & llama_cpp.LLAMA_TOKEN_ATTR_CONTROL)
+
+
+def control_protocol_tag_ids(llm) -> List[int]:
+    """
+    Finds the model's reasoning and tool-call delimiters that are single CONTROL tokens.
+
+    Args:
+        llm: A loaded llama_cpp.Llama instance.
+
+    Returns:
+        list[int]: The ids of those delimiters; empty for every model whose delimiters already come out as text.
+    """
+    scheme = scheme_for(llm)
+    tags = _PROTOCOL_TAGS.get(scheme["scheme"], ()) + _PROTOCOL_TAGS.get(scheme.get("tools"), ())
+    ids = []
+    for tag in tags:
+        tokens = llm.tokenize(tag.encode("utf-8"), add_bos=False, special=True)
+        if len(tokens) == 1 and _is_control_token(llm, tokens[0]):
+            ids.append(tokens[0])
+    return ids
+
+
+def render_control_protocol_tags(llm) -> bool:
+    """
+    Makes the model's reasoning and tool-call delimiters appear in generated text even when its GGUF marks them as
+    CONTROL tokens.
+
+    Qwen 4's GGUFs (CS-32) flag '<think>' / '</think>' and '<tool_call>' / '</tool_call>' as control tokens, where
+    Qwen 3.x had them as ordinary user-defined tokens. llama-cpp-python detokenizes generated text with special=False,
+    which drops control tokens, and offers no switch for it. So the model's '</think>' vanished and the deliberation
+    ran straight into the reply ('... x = 0.05.**$0.05**'), leaving split_reasoning() / strip_reasoning() and the
+    stream filter nothing to split on. Likewise a tool call came out as a bare '<function=...>' block that
+    _parse_qwen_xml() (which matches whole '<tool_call>' blocks) could not see, so the call was shown as the reply.
+
+    This wraps the instance's 'detokenize' (every completion path, streaming included, calls 'self.detokenize') so
+    that exactly those delimiter ids are rendered as text; every other token, other control tokens included, is
+    detokenized as before. A model with no control-token delimiters is left untouched, so this is a no-op for
+    Qwen 3.x, Gemma 4 and Muse Glimmer. Safe to call more than once.
+
+    Args:
+        llm: A loaded llama_cpp.Llama instance.
+
+    Returns:
+        bool: True if the model's 'detokenize' is (now or already) wrapped, False if it needed no change.
+    """
+    if getattr(llm, _TAG_DETOKENIZE_ATTR, False):
+        return True
+    tag_ids = set(control_protocol_tag_ids(llm))
+    if not tag_ids:
+        return False
+
+    original = llm.detokenize
+
+    def detokenize(tokens, prev_tokens=None, special: bool = False) -> bytes:
+        """llama_cpp.Llama.detokenize, but with the protocol delimiters in 'tag_ids' always rendered as text."""
+        if special or not any(t in tag_ids for t in tokens):
+            return original(tokens, prev_tokens=prev_tokens, special=special)
+        # Detokenize in runs, so ordinary tokens keep the default handling and only the delimiters are forced out.
+        out, run = b"", []
+        prev = list(prev_tokens) if prev_tokens else []
+        for token in tokens:
+            if token in tag_ids:
+                if run:
+                    out += original(run, prev_tokens=prev or None, special=False)
+                    prev = prev + run          # a new list: a list already handed to 'original' is never mutated
+                    run = []
+                out += original([token], prev_tokens=prev or None, special=True)
+                prev = prev + [token]
+            else:
+                run.append(token)
+        if run:
+            out += original(run, prev_tokens=prev or None, special=False)
+        return out
+
+    llm.detokenize = detokenize
+    setattr(llm, _TAG_DETOKENIZE_ATTR, True)
+    return True
 
 
 def set_thinking(llm, thinking: bool, effort: Optional[str] = None) -> bool:

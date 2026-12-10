@@ -77,6 +77,8 @@ class FakeLlm:
 
 # Only the presence of the variable name matters to supports_effort(); these fragments stand in for the real templates.
 QWEN38 = lambda: FakeLlm("qwen35", "{%- set e = reasoning_effort|default('xhigh') %}{% if enable_thinking %}")
+# Qwen 4 (CS-32): 'xhigh' / 'high' / 'low' / 'off', default 'high', no 'medium'.
+QWEN4 = lambda: FakeLlm("qwen4exp", "{%- set reasoning_effort = reasoning_effort | default(none) -%}{% if enable_thinking %}")
 QWEN36 = lambda: FakeLlm("qwen35moe", "{% if enable_thinking is defined and enable_thinking is false %}")
 MUSE = lambda: FakeLlm("muse-glimmer", "{%- set rs = reasoning_strength if reasoning_strength is defined %}")
 GEMMA = lambda: FakeLlm("gemma4", "{% if enable_thinking %}<|channel>")
@@ -109,6 +111,17 @@ check(llm.kwargs == {"enable_thinking": False}, "Qwen 3.8, off: no effort sent (
 CT.set_thinking(llm, True)
 check(llm.kwargs == {"enable_thinking": True}, "Qwen 3.8, on, no effort: unchanged from before CS-30", llm.kwargs)
 check(raises(CT.set_thinking, llm, True, "huge"), "an unknown effort is refused, not sent to the template")
+
+llm = QWEN4()
+check(CT.supports_effort(llm), "Qwen 4 (qwen4exp, template has reasoning_effort): yes")
+for effort, want in [("high", "xhigh"), ("medium", "high"), ("low", "low")]:
+    CT.set_thinking(llm, True, effort)
+    check(llm.kwargs == {"enable_thinking": True, "reasoning_effort": want}, f"Qwen 4, on, {effort} -> {want}", llm.kwargs)
+CT.set_thinking(llm, False, "high")
+check(llm.kwargs == {"enable_thinking": False}, "Qwen 4, off: no effort sent (the template raises on false + an effort)",
+      llm.kwargs)
+CT.set_thinking(llm, True)
+check(llm.kwargs == {"enable_thinking": True}, "Qwen 4, on, no effort: the template's own default ('high')", llm.kwargs)
 
 llm = QWEN36()
 CT.set_thinking(llm, True, "low")

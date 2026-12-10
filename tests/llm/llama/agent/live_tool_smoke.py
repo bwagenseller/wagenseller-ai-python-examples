@@ -40,6 +40,8 @@ MODELS = {
     "muse-glimmer": ("Muse-Glimmer-30B-Abliterated-Q8_0.gguf", {"flash_attn": False, "kv_cache_type": "f16"}),
     "qwen35moe": ("Qwen3.6-35B-A3B-Aggressive-Q6.gguf", {"flash_attn": False, "kv_cache_type": "f16"}),
     "gemma4": ("gemma-4-31B-it-abliterated.gguf", {"flash_attn": True, "kv_cache_type": "q8_0"}),
+    # CS-32: named by its path inside the vendor-folder layout (model_dir/qwen/...); llama.cpp loads the -00002 shard itself.
+    "qwen4exp": ("qwen/Qwen4-35B-A3B-Unbound-Q5_K_M-00001-of-00002.gguf", {"flash_attn": False, "kv_cache_type": "f16"}),
 }
 PROMPTS = [
     ("calculator", "What is 1234 multiplied by 5678? Use the calculator tool rather than working it out yourself."),
